@@ -1,0 +1,145 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function requiredOnly(keys) {
+      return request.resource.data.keys().hasOnly(keys);
+    }
+
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function isDateId(value) {
+      return value is string && value.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidProfile() {
+      return requiredOnly(['name', 'email', 'semester', 'created_at', 'updated_at']) &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 80 &&
+        request.resource.data.email == request.auth.token.email &&
+        request.resource.data.semester is int &&
+        request.resource.data.semester >= 1 &&
+        request.resource.data.semester <= 12 &&
+        request.resource.data.created_at is timestamp &&
+        request.resource.data.updated_at is timestamp;
+    }
+
+    function isValidSubject(subjectId) {
+      return requiredOnly([
+        'subject_id',
+        'subject_name',
+        'lectures_per_week',
+        'total_classes',
+        'attended_classes',
+        'attendance_percentage',
+        'classes_can_miss',
+        'classes_needed_to_recover',
+        'color',
+        'created_at',
+        'updated_at'
+      ]) &&
+        request.resource.data.subject_id == subjectId &&
+        request.resource.data.subject_name is string &&
+        request.resource.data.subject_name.size() > 0 &&
+        request.resource.data.subject_name.size() <= 80 &&
+        request.resource.data.lectures_per_week is int &&
+        request.resource.data.lectures_per_week >= 1 &&
+        request.resource.data.lectures_per_week <= 20 &&
+        request.resource.data.total_classes is int &&
+        request.resource.data.total_classes >= 0 &&
+        request.resource.data.attended_classes is int &&
+        request.resource.data.attended_classes >= 0 &&
+        request.resource.data.attended_classes <= request.resource.data.total_classes &&
+        request.resource.data.attendance_percentage is number &&
+        request.resource.data.classes_can_miss is int &&
+        request.resource.data.classes_needed_to_recover is int &&
+        request.resource.data.color is string &&
+        request.resource.data.created_at is timestamp &&
+        request.resource.data.updated_at is timestamp;
+    }
+
+    function isValidAttendance(attendanceId) {
+      return requiredOnly(['date', 'subject_id', 'status', 'created_at', 'updated_at']) &&
+        isDateId(request.resource.data.date) &&
+        attendanceId.matches('^\\d{4}-\\d{2}-\\d{2}_[A-Za-z0-9_-]+$') &&
+        request.resource.data.subject_id is string &&
+        attendanceId == request.resource.data.date + '_' + request.resource.data.subject_id &&
+        request.resource.data.status in ['present', 'absent'] &&
+        request.resource.data.created_at is timestamp &&
+        request.resource.data.updated_at is timestamp;
+    }
+
+    function isValidTimetableSlot() {
+      return requiredOnly(['day_of_week', 'time_slot', 'subject_id', 'created_at', 'updated_at']) &&
+        request.resource.data.day_of_week in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] &&
+        request.resource.data.time_slot is string &&
+        request.resource.data.time_slot.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
+        request.resource.data.subject_id is string &&
+        request.resource.data.created_at is timestamp &&
+        request.resource.data.updated_at is timestamp;
+    }
+
+    match /users/{userId} {
+      allow create: if isOwner(userId) && isValidProfile();
+      allow read, delete: if isOwner(userId);
+      allow update: if isOwner(userId) &&
+        isValidProfile() &&
+        changedOnly(['name', 'semester', 'updated_at']);
+
+      match /subjects/{subjectId} {
+        allow read, delete: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidSubject(subjectId) &&
+          request.resource.data.total_classes == 0 &&
+          request.resource.data.attended_classes == 0 &&
+          request.resource.data.attendance_percentage == 0 &&
+          request.resource.data.classes_can_miss == 0 &&
+          request.resource.data.classes_needed_to_recover == 0;
+        allow update: if isOwner(userId) &&
+          isValidSubject(subjectId) &&
+          changedOnly(['subject_name', 'lectures_per_week', 'color', 'updated_at']);
+      }
+
+      match /attendance/{attendanceId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidAttendance(attendanceId);
+      }
+
+      match /timetable/{slotId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidTimetableSlot();
+      }
+
+      match /alerts/{alertId} {
+        allow read, update, delete: if isOwner(userId);
+        allow create: if false;
+      }
+    }
+
+    match /holidays/{holidayDate} {
+      allow read: if signedIn();
+      allow create, update, delete: if signedIn() &&
+        request.auth.token.admin == true &&
+        request.resource.data.keys().hasOnly(['date', 'name', 'type', 'created_at', 'updated_at']) &&
+        request.resource.data.date == holidayDate &&
+        isDateId(request.resource.data.date) &&
+        request.resource.data.name is string &&
+        request.resource.data.type in ['public', 'college'];
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
